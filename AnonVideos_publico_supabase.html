@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AnonVideos</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0d0d0f;--panel:#17171a;--panel2:#1d1d21;--border:#303036;--text:#fff;--muted:#a2a2aa;--accent:#ff5a1f}
+body{margin:0;font-family:Arial,sans-serif;background:var(--bg);color:var(--text)}
+header{position:sticky;top:0;z-index:10;background:rgba(18,18,20,.96);backdrop-filter:blur(10px);padding:18px;border-bottom:1px solid var(--border)}
+h1{margin:0;text-align:center;font-size:27px;letter-spacing:.5px}
+main{max-width:760px;margin:auto;padding:18px}
+.search,.field{width:100%;padding:14px;border-radius:10px;border:1px solid #414149;background:var(--panel2);color:#fff;font-size:16px;outline:none}
+.search:focus,.field:focus{border-color:var(--accent)}
+.search{margin-bottom:18px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:16px;overflow:hidden}
+.card video{width:100%;display:block;max-height:430px;background:#000;border-radius:10px}
+.title{font-size:19px;font-weight:700;margin:12px 0 5px}
+.description{color:#d0d0d4;font-size:14px;line-height:1.5;margin:8px 0}
+.meta{color:var(--muted);font-size:13px}
+.admin{margin-top:25px;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:18px}
+.admin h2{margin-top:0}
+.field{margin:7px 0 10px}
+textarea.field{min-height:90px;resize:vertical}
+.filebox{border:1px dashed #555;border-radius:10px;padding:14px;margin:8px 0 12px;background:#121214}
+input[type=file]{width:100%;color:#ccc}
+button{width:100%;padding:13px;border:0;border-radius:10px;background:var(--accent);color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}
+.delete{background:#333;margin-top:10px}
+.secondary{background:#333;margin-top:8px}
+.note{color:var(--muted);font-size:13px;line-height:1.5}
+.status{margin-top:10px;font-size:14px;min-height:20px}
+.empty{text-align:center;padding:35px 15px;color:var(--muted);border:1px dashed #39393f;border-radius:14px}
+.hidden{display:none}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+@media(max-width:520px){.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>ANONVIDEOS</h1></header>
+
+<main>
+  <input id="search" class="search" placeholder="🔎 Buscar videos..." autocomplete="off">
+  <section id="videos"></section>
+
+  <section class="admin">
+    <h2>Panel de administrador</h2>
+    <p class="note">
+      Los videos publicados aquí se guardan en Supabase y pueden verse desde cualquier
+      dispositivo. Solo una cuenta autenticada puede publicar o eliminar.
+    </p>
+
+    <div id="loginBox">
+      <div class="row">
+        <input id="email" class="field" type="email" placeholder="Correo del administrador" autocomplete="username">
+        <input id="password" class="field" type="password" placeholder="Contraseña" autocomplete="current-password">
+      </div>
+      <button id="loginBtn">🔐 Iniciar sesión</button>
+      <div id="loginStatus" class="status"></div>
+    </div>
+
+    <div id="adminBox" class="hidden">
+      <p class="note">Sesión iniciada. Elige un video y publícalo.</p>
+
+      <div class="filebox">
+        <input id="videoFile" type="file" accept="video/*">
+      </div>
+
+      <input id="videoTitle" class="field" type="text" maxlength="120"
+             placeholder="Título del video">
+
+      <textarea id="videoDescription" class="field" maxlength="500"
+                placeholder="Descripción (opcional)"></textarea>
+
+      <button id="publishBtn">🎥 Publicar video</button>
+      <button id="logoutBtn" class="secondary">Cerrar sesión</button>
+      <div id="status" class="status"></div>
+    </div>
+
+    <div id="supabaseStatus" class="note"></div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+// ============================================================
+// 1) PEGA AQUÍ LOS DATOS DE TU PROYECTO SUPABASE
+// Supabase Dashboard → Project Settings → API
+// Usa la Publishable key (o la anon key antigua), NUNCA service_role.
+// ============================================================
+const SUPABASE_URL = "https://TU-PROYECTO.supabase.co";
+const SUPABASE_KEY = "TU-PUBLISHABLE-KEY";
+
+const BUCKET = "videos";
+const TABLE = "videos";
+const MAX_FILE_MB = 200;
+
+let supabaseClient = null;
+
+const $ = id => document.getElementById(id);
+
+function escapeHtml(value){
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"
+  }[c]));
+}
+
+function setStatus(message, error=false){
+  $("status").textContent = message;
+  $("status").style.color = error ? "#ff7777" : "";
+}
+
+function initSupabase(){
+  if(!window.supabase) throw new Error("No se pudo cargar Supabase.");
+  if(
+    !SUPABASE_URL ||
+    !SUPABASE_KEY ||
+    SUPABASE_URL.includes("TU-PROYECTO") ||
+    SUPABASE_KEY.includes("TU-PUBLISHABLE-KEY")
+  ){
+    throw new Error("Faltan SUPABASE_URL y SUPABASE_KEY.");
+  }
+  supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  $("supabaseStatus").textContent = "☁️ Supabase está configurado.";
+}
+
+async function loadVideos(){
+  const {data, error} = await supabaseClient
+    .from(TABLE)
+    .select("id,title,description,storage_path,created_at")
+    .order("created_at", {ascending:false});
+
+  if(error) throw error;
+
+  const query = $("search").value.trim().toLowerCase();
+  const filtered = (data || []).filter(v =>
+    (v.title || "").toLowerCase().includes(query) ||
+    (v.description || "").toLowerCase().includes(query)
+  );
+
+  const container = $("videos");
+
+  if(!filtered.length){
+    container.innerHTML =
+      `<div class="empty">${data?.length ? "No se encontraron videos." : "Aún no hay videos publicados."}</div>`;
+    return;
+  }
+
+  container.innerHTML = "";
+
+  for(const v of filtered){
+    const {data: publicData} = supabaseClient
+      .storage.from(BUCKET)
+      .getPublicUrl(v.storage_path);
+
+    const card = document.createElement("article");
+    card.className = "card";
+    card.innerHTML = `
+      <video controls playsinline preload="metadata"></video>
+      <div class="title">${escapeHtml(v.title)}</div>
+      ${v.description ? `<div class="description">${escapeHtml(v.description).replace(/\n/g,"<br>")}</div>` : ""}
+      <div class="meta">Publicado · ${new Date(v.created_at).toLocaleString("es-HN")}</div>
+      <button class="delete hidden">🗑️ Eliminar</button>
+    `;
+
+    card.querySelector("video").src = publicData.publicUrl;
+
+    const deleteBtn = card.querySelector(".delete");
+    deleteBtn.onclick = async () => {
+      if(!confirm("¿Eliminar este video?")) return;
+
+      deleteBtn.disabled = true;
+      const {error: storageError} = await supabaseClient
+        .storage.from(BUCKET)
+        .remove([v.storage_path]);
+
+      if(storageError){
+        alert("No se pudo eliminar el archivo: " + storageError.message);
+        deleteBtn.disabled = false;
+        return;
+      }
+
+      const {error: rowError} = await supabaseClient
+        .from(TABLE)
+        .delete()
+        .eq("id", v.id);
+
+      if(rowError){
+        alert("El archivo se eliminó, pero la publicación no: " + rowError.message);
+      }
+
+      await loadVideos();
+    };
+
+    container.appendChild(card);
+  }
+
+  updateDeleteButtons();
+}
+
+async function updateDeleteButtons(){
+  const {data:{session}} = await supabaseClient.auth.getSession();
+  document.querySelectorAll(".delete").forEach(btn => {
+    btn.classList.toggle("hidden", !session);
+  });
+}
+
+async function updateAuthUI(){
+  const {data:{session}} = await supabaseClient.auth.getSession();
+
+  $("loginBox").classList.toggle("hidden", !!session);
+  $("adminBox").classList.toggle("hidden", !session);
+
+  if(session){
+    $("loginStatus").textContent = "";
+  }
+
+  await updateDeleteButtons();
+}
+
+async function login(){
+  const email = $("email").value.trim();
+  const password = $("password").value;
+
+  if(!email || !password){
+    $("loginStatus").textContent = "⚠️ Escribe correo y contraseña.";
+    return;
+  }
+
+  $("loginBtn").disabled = true;
+  $("loginStatus").textContent = "Iniciando sesión...";
+
+  const {error} = await supabaseClient.auth.signInWithPassword({email,password});
+
+  $("loginBtn").disabled = false;
+
+  if(error){
+    $("loginStatus").textContent = "❌ " + error.message;
+    return;
+  }
+
+  $("loginStatus").textContent = "✅ Sesión iniciada.";
+  await updateAuthUI();
+}
+
+async function publishVideo(){
+  const file = $("videoFile").files[0];
+  const title = $("videoTitle").value.trim();
+  const description = $("videoDescription").value.trim();
+
+  if(!file){ setStatus("⚠️ Selecciona un video.", true); return; }
+  if(!file.type.startsWith("video/")){ setStatus("⚠️ El archivo debe ser un video.", true); return; }
+  if(!title){ setStatus("⚠️ Escribe un título.", true); return; }
+
+  const maxBytes = MAX_FILE_MB * 1024 * 1024;
+  if(file.size > maxBytes){
+    setStatus(`⚠️ El video supera el límite de ${MAX_FILE_MB} MB.`, true);
+    return;
+  }
+
+  const {data:{session}} = await supabaseClient.auth.getSession();
+  if(!session){
+    setStatus("⚠️ Inicia sesión primero.", true);
+    await updateAuthUI();
+    return;
+  }
+
+  const button = $("publishBtn");
+  button.disabled = true;
+  setStatus("⏳ Subiendo video...");
+
+  const safeName = file.name
+    .normalize("NFKD")
+    .replace(/[^\w.\-]+/g,"_")
+    .slice(-100);
+
+  const path = `${crypto.randomUUID()}-${safeName}`;
+
+  try{
+    const {error: uploadError} = await supabaseClient
+      .storage.from(BUCKET)
+      .upload(path, file, {
+        contentType: file.type,
+        upsert: false,
+        cacheControl: "3600"
+      });
+
+    if(uploadError) throw uploadError;
+
+    const {error: rowError} = await supabaseClient
+      .from(TABLE)
+      .insert({
+        title,
+        description,
+        storage_path: path
+      });
+
+    if(rowError){
+      await supabaseClient.storage.from(BUCKET).remove([path]);
+      throw rowError;
+    }
+
+    $("videoFile").value = "";
+    $("videoTitle").value = "";
+    $("videoDescription").value = "";
+    setStatus("✅ Video publicado. Ya puede verlo cualquier visitante.");
+    await loadVideos();
+
+  }catch(error){
+    console.error(error);
+    setStatus("❌ No se pudo publicar: " + error.message, true);
+  }finally{
+    button.disabled = false;
+  }
+}
+
+async function logout(){
+  await supabaseClient.auth.signOut();
+  await updateAuthUI();
+  setStatus("");
+}
+
+$("loginBtn").onclick = login;
+$("logoutBtn").onclick = logout;
+$("publishBtn").onclick = publishVideo;
+$("search").addEventListener("input", loadVideos);
+
+(async()=>{
+  try{
+    initSupabase();
+
+    supabaseClient.auth.onAuthStateChange(() => {
+      updateAuthUI();
+    });
+
+    await updateAuthUI();
+    await loadVideos();
+
+  }catch(error){
+    console.error(error);
+    $("supabaseStatus").textContent = "❌ " + error.message;
+    $("videos").innerHTML =
+      '<div class="empty">Configura Supabase en el código para activar la página.</div>';
+  }
+})();
+</script>
+</body>
+</html>
